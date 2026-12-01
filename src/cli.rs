@@ -61,10 +61,10 @@ pub struct CommonArgs {
     /// 条目名编码修复(如 gbk):未标 UTF-8 的名字按 cp437→指定编码重解码
     #[arg(short = 'e', long)]
     pub encoding: Option<String>,
-    /// 单条目解压上限(字节,0=不限;默认 4GiB)
+    /// 单条目解压上限(字节数或带单位如 4G/500M;0=不限;默认 4GiB)
     #[arg(long, value_parser = parse_size)]
     pub max_entry_size: Option<u64>,
-    /// 整档解压总量上限(字节,0=不限;默认 32GiB)
+    /// 整档解压总量上限(字节数或带单位如 30G;0=不限;默认 32GiB,声明总长更大时自动放大)
     #[arg(long, value_parser = parse_size)]
     pub max_total_size: Option<u64>,
     /// 安静模式
@@ -72,11 +72,25 @@ pub struct CommonArgs {
     pub quiet: bool,
 }
 
+/// 大小参数:纯字节数或带单位后缀(K/M/G/T,大小写不限,二进制换算;
+/// 兼容 KiB/GiB 写法与尾随 B)。0 = 不限。
 fn parse_size(s: &str) -> Result<u64, String> {
-    if s == "0" {
-        return Ok(0);
+    let t = s.trim();
+    if t.is_empty() {
+        return Err("无效大小: (空)".to_string());
     }
-    s.parse::<u64>().map_err(|_| format!("无效大小: {s}"))
+    let lower = t.to_ascii_lowercase();
+    let body = lower.strip_suffix("ib").or_else(|| lower.strip_suffix('b')).unwrap_or(lower.as_str());
+    let (num, mul): (&str, u64) = match body.chars().last() {
+        Some('k') => (&body[..body.len() - 1], 1 << 10),
+        Some('m') => (&body[..body.len() - 1], 1 << 20),
+        Some('g') => (&body[..body.len() - 1], 1 << 30),
+        Some('t') => (&body[..body.len() - 1], 1 << 40),
+        Some(c) if c.is_ascii_digit() => (body, 1),
+        _ => return Err(format!("无效大小: {s}")),
+    };
+    let v: u64 = num.trim().parse().map_err(|_| format!("无效大小: {s}"))?;
+    v.checked_mul(mul).ok_or_else(|| format!("大小溢出: {s}"))
 }
 
 #[derive(clap::Args, Debug)]
@@ -256,9 +270,9 @@ fn open_opts(common: &CommonArgs, path: &Path) -> OpenOptions {
     if let Some(v) = common.max_entry_size {
         o.max_entry_size = if v == 0 { None } else { Some(v) };
     }
-    if let Some(v) = common.max_total_size {
-        o.max_total_size = if v == 0 { None } else { Some(v) };
-    }
+    // 总量防线收归顶层(extract 的 auto_total_budget + 逐条目检查):
+    // 后端(如 unarc)内部按"剩余预算"拒绝会给出无法理解的英文报错,且无法自动放大
+    o.max_total_size = None;
     // 单流压缩格式:解压目标名 = 去扩展名(与 patool 语义一致)
     let det_fmt = ArchiveFormat::from_path(path);
     if let Some(f) = det_fmt.filter(|f| is_single_stream(*f)) {
@@ -434,6 +448,29 @@ fn peel_nested(files: &[PathBuf], args: &ExtractArgs, enc: Option<&'static encod
     Ok(())
 }
 
+/// 人类可读大小(报错/摘要用):TiB/GiB/MiB/KiB 保留 1 位小数,小于 1KiB 显字节。
+fn fmt_size(n: u64) -> String {
+    const UNITS: [(u64, &str); 4] = [(1 << 40, "TiB"), (1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+    for (u, name) in UNITS {
+        if n >= u {
+            return format!("{:.1} {}", n as f64 / u as f64, name);
+        }
+    }
+    format!("{n} B")
+}
+
+/// 写盘总预算决策:用户显式 --max-total-size 优先(0=不限);未指定时,
+/// 声明总长可知的档案自动放大到至少覆盖声明总量(诚实大档案不误伤;
+/// 声明造假由逐条目预检与写后累计检查兜住),总长未知保持默认 32 GiB。
+fn auto_total_budget(user: Option<u64>, declared: Option<u64>) -> u64 {
+    const DEFAULT: u64 = 32 << 30;
+    match user {
+        Some(0) => u64::MAX,
+        Some(v) => v,
+        None => declared.unwrap_or(0).max(DEFAULT),
+    }
+}
+
 fn extract_one(
     ar: &mut dyn ArchiveBackend,
     path: &Path,
@@ -446,8 +483,9 @@ fn extract_one(
     std::fs::create_dir_all(dest)?;
     let single = ar.is_single_file();
     let show_bar = crate::extract::is_tty() && !args.common.quiet;
-    // 跨条目累计写盘预算(所有后端统一;流式后端的磁盘防护;0=不限)
-    let total_cap = args.common.max_total_size.filter(|v| *v > 0).unwrap_or(u64::MAX);
+    // 跨条目累计写盘预算:用户显式值优先(0=不限);未指定时,声明总长可知的
+    // 诚实档案自动放大到覆盖声明总量(大档案不误伤),总长未知保持默认 32 GiB
+    let total_cap = auto_total_budget(args.common.max_total_size, ar.total_uncompressed());
     let mut total_written: u64 = 0;
     let mut n_file = 0usize;
     let mut n_dir = 0usize;
@@ -501,6 +539,15 @@ fn extract_one(
                     ar.skip_current()?;
                     continue;
                 }
+                // 预算预检(写前):按条目声明大小判断,避免大条目整条写出后才发现超预算
+                if total_written.saturating_add(entry.size) > total_cap {
+                    anyhow::bail!(
+                        "解压总大小超过上限:已解出 {},本条目({name})还需 {},预算 {};用 --max-total-size 调大(如 50G),0=不限",
+                        fmt_size(total_written),
+                        fmt_size(entry.size),
+                        fmt_size(total_cap)
+                    );
+                }
                 bar.entry(&name);
                 if let Some(parent) = p.parent() {
                     std::fs::create_dir_all(parent)?;
@@ -530,7 +577,11 @@ fn extract_one(
                 let n = res?;
                 total_written += n;
                 if total_written > total_cap {
-                    anyhow::bail!("解压文件总大小超限:{total_written} > {total_cap} 字节(可用 --max-total-size 调整,0=不限)");
+                    anyhow::bail!(
+                        "解压总大小超过上限:实际写出 {} 已超过预算 {}(档案声明与实际不符?);用 --max-total-size 调大,0=不限",
+                        fmt_size(total_written),
+                        fmt_size(total_cap)
+                    );
                 }
                 let m = entry.mode.or_else(|| modes.get(&crate::extract::norm_entry_name(&name)).copied());
                 crate::extract::set_mode(&p, m);
@@ -617,7 +668,11 @@ fn extract_one(
                     drop(f);
                     total_written += n;
                     if total_written > total_cap {
-                        anyhow::bail!("解压文件总大小超限:{total_written} > {total_cap} 字节(可用 --max-total-size 调整,0=不限)");
+                        anyhow::bail!(
+                        "解压总大小超过上限:实际写出 {} 已超过预算 {}(档案声明与实际不符?);用 --max-total-size 调大,0=不限",
+                        fmt_size(total_written),
+                        fmt_size(total_cap)
+                    );
                     }
                     let m = entry.mode.or_else(|| modes.get(&crate::extract::norm_entry_name(&name)).copied());
                     crate::extract::set_mode(&p, m);
@@ -825,6 +880,8 @@ fn archive_digest(
         password,
         verify_crc: true,
         max_entry_size: Some(4 << 30),
+        // 总量防线在 extract 顶层;此处逐条目哈希,后端内部总预算只会造成英文报错
+        max_total_size: None,
         ..Default::default()
     };
     let mut ar = backend::open(path, &det, &opts)?;
@@ -957,6 +1014,8 @@ pub fn cmd_search(args: &SearchArgs) -> anyhow::Result<u8> {
         let password = args.password.clone().or_else(|| std::env::var("ANYARC_PASSWORD").ok().filter(|s| !s.is_empty()));
         let opts = OpenOptions {
             password,
+            // 只枚举条目名,不需要总量预算(见 open_opts 同理)
+            max_total_size: None,
             ..Default::default()
         };
         let mut ar = backend::open(path, &det, &opts)?;
@@ -1092,6 +1151,34 @@ pub fn cmd_formats() -> anyhow::Result<u8> {    // 与 detect 的兜底/黑名�
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parse_size_units() {
+        assert_eq!(parse_size("0").unwrap(), 0);
+        assert_eq!(parse_size("1024").unwrap(), 1024);
+        assert_eq!(parse_size("300M").unwrap(), 300 << 20);
+        assert_eq!(parse_size("30g").unwrap(), 30 << 30);
+        assert_eq!(parse_size("2GiB").unwrap(), 2 << 30);
+        assert_eq!(parse_size("512k").unwrap(), 512 << 10);
+        assert_eq!(parse_size("1T").unwrap(), 1 << 40);
+        assert_eq!(parse_size("100B").unwrap(), 100);
+        assert!(parse_size("abc").is_err());
+        assert!(parse_size("30X").is_err());
+        assert!(parse_size("").is_err());
+        assert!(parse_size("999999999999T").is_err()); // 溢出拒绝
+    }
+
+
+    #[test]
+    fn auto_total_budget_rules() {
+        const D: u64 = 32 << 30;
+        assert_eq!(auto_total_budget(Some(0), Some(D * 10)), u64::MAX); // 显式不限
+        assert_eq!(auto_total_budget(Some(6000), Some(100)), 6000); // 显式值优先(更小也生效)
+        assert_eq!(auto_total_budget(Some(1 << 40), None), 1 << 40); // 显式调大
+        assert_eq!(auto_total_budget(None, Some(40 << 30)), 40 << 30); // 大档案自动放大
+        assert_eq!(auto_total_budget(None, Some(1024)), D); // 小档案保持默认
+        assert_eq!(auto_total_budget(None, None), D); // 总长未知(流式)保持默认
+    }
+
     use super::*;
 
     #[test]

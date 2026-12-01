@@ -41,6 +41,13 @@
   - 本地 pre-push hook(`.githooks/pre-push`;克隆后 `git config core.hooksPath .githooks`
     启用,push 前自动跑全量测试)
   - README 重写为 GitHub 风格(badge/目录/特性表/快速上手/格式矩阵)
+- M6+ 解压总量预算自动化(修复大档案误伤):
+  - 32 GiB 默认预算原先注入后端内部,按"剩余预算"拒绝大档案并报无法理解的
+    英文错误(unarc SizeLimitExceeded);现收归 CLI 顶层:声明总长可知的档案
+    自动放大预算至覆盖声明总量(诚实大档案不再误伤),总量未知的流式格式
+    保持 32 GiB 防线,声明造假由写前预检+写后累计兜住
+  - 预算报错改中文可读(GiB/MiB 单位、已解出/还需/预算三数,写前拦截不留半成品)
+  - `--max-entry-size/--max-total-size` 支持单位后缀(30G/500M/KiB 等)
 - M4 发布工程:
   - `anyarc completions <bash|zsh|fish|elvish|powershell>` 生成 shell 补全脚本  - `anyarc man` 输出 roff man page(`anyarc man | man -l -`)
   - release profile 静态化调优(LTO/strip/panic=abort);

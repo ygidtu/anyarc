@@ -83,7 +83,8 @@ anyarc extract -p "密码" archive.7z
 | `anyarc man` | roff 手册:`anyarc man \| man -l -` |
 
 常用旗标:`-q` 静默;`--max-entry-size`(默认 4 GiB,限制单文件整体读入内存的路径)、
-`--max-total-size`(默认 32 GiB,解压总量磁盘预算);`0` = 不限。
+`--max-total-size`(默认 32 GiB 写盘预算;档案声明总长更大时**自动放大**,不会误伤
+大档案;0 = 不限);大小参数支持单位(`30G`/`500M` 等)。
 进度:TTY 自动显示(stderr),非 TTY 或 `-q` 关闭;stdout 与 `--json` 永不受影响。
 退出码:`0` 成功 / `1` 运行时错误 / `2` 用法错误。
 

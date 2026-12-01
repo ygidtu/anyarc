@@ -106,8 +106,10 @@ impl Default for OpenOptions {
         Self {
             password: None,
             verify_crc: true,
-            max_entry_size: Some(4 << 30), // 4 GiB
-            max_total_size: Some(32 << 30), // 32 GiB
+            max_entry_size: Some(4 << 30), // 4 GiB(整读进内存路径的内存防线)
+            // 写盘总量防线在 CLI 顶层(cli::auto_total_budget,可按声明总量自动放大),
+            // 后端不再自行按"剩余预算"拒绝;个别后端(rar 流式)尊重传入值,默认不限
+            max_total_size: None,
             single_file_name: None,
         }
     }
