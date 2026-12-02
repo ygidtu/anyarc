@@ -11,7 +11,7 @@ use crate::extract::{link_target_escapes, safe_join};
 // ---------------------------------------------------------------- CLI
 
 #[derive(Parser, Debug)]
-#[command(name = "anyarc", version, about = "Universal archive tool: extract/test/list/create, zero external dependencies")]
+#[command(name = "anyarc", version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("ANYARC_BUILD"), ")"), about = "Universal archive tool: extract/test/list/create, zero external dependencies")]
 pub struct Cli {
     #[command(subcommand)]
     pub cmd: Cmd,

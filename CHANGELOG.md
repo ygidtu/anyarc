@@ -48,6 +48,9 @@
     保持 32 GiB 防线,声明造假由写前预检+写后累计兜住
   - 预算报错改中文可读(GiB/MiB 单位、已解出/还需/预算三数,写前拦截不留半成品)
   - `--max-entry-size/--max-total-size` 支持单位后缀(30G/500M/KiB 等)
+- M6++ 版本指纹:`--version` 显示 `0.2.0 (<git短哈希>[-dirty])`,构建期注入
+  (build.rs 读 git HEAD+工作区状态),部署后一眼判断二进制新旧;语义版本
+  0.1.0 → 0.2.0
 - M4 发布工程:
   - `anyarc completions <bash|zsh|fish|elvish|powershell>` 生成 shell 补全脚本  - `anyarc man` 输出 roff man page(`anyarc man | man -l -`)
   - release profile 静态化调优(LTO/strip/panic=abort);

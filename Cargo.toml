@@ -1,6 +1,6 @@
 [package]
 name = "anyarc"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Universal archive tool: extract/test/list/create, zero external dependencies"
 license = "MIT OR Apache-2.0"
